@@ -794,6 +794,29 @@ static ssize_t soc_restart_store(struct device *dev,
 }
 static DEVICE_ATTR_WO(soc_restart);
 
+/*
+ * nabu: read the gauge's own monotonic SOC next to the software coulomb
+ * counter.  The software counter cannot integrate while the AP sleeps, so a
+ * standby measurement has to compare this value (or re-learn it from the OCV
+ * with soc_restart) across the sleep.
+ */
+static ssize_t hw_soc_show(struct device *dev, struct device_attribute *attr,
+			   char *buf)
+{
+	struct qcom_fg_chip *chip = dev_get_drvdata(dev);
+	int pct = -1, cur = 0;
+
+	if (qcom_fg_get_capacity_hw(chip, &pct))
+		return -EIO;
+	if (chip->ops->get_current(chip, &cur))
+		cur = 0;
+
+	return sysfs_emit(buf,
+			  "hw_soc=%d sw_soc=%d charge_now_uah=%d current_ua=%d\n",
+			  pct, chip->soc_pct, chip->charge_now_uah, cur);
+}
+static DEVICE_ATTR_RO(hw_soc);
+
 static int qcom_fg_get_capacity(struct qcom_fg_chip *chip, int *val)
 {
 	u8 cap[2];
@@ -2245,6 +2268,8 @@ static int qcom_fg_probe(struct platform_device *pdev)
 		dev_warn(chip->dev, "no full_soc_restore attribute\n");
 	if (device_create_file(chip->dev, &dev_attr_soc_restart))
 		dev_warn(chip->dev, "no soc_restart attribute\n");
+	if (device_create_file(chip->dev, &dev_attr_hw_soc))
+		dev_warn(chip->dev, "no hw_soc attribute\n");
 
 	ret = power_supply_get_battery_info(chip->batt_psy, &chip->batt_info);
 	if (ret) {
