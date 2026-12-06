@@ -1562,8 +1562,26 @@ static int qcom_fg_notifier_call(struct notifier_block *nb,
 			chip->status = propval.intval;
 
 		if (chip->status == POWER_SUPPLY_STATUS_FULL &&
-		    chip->last_status != POWER_SUPPLY_STATUS_FULL)
-			qcom_fg_mark_full(chip);
+		    chip->last_status != POWER_SUPPLY_STATUS_FULL) {
+			int hw_soc = -1;
+
+			/*
+			 * nabu: only move the full point when the battery really
+			 * is nearly full.  A weak input (a PC's 500 mA port, a
+			 * charger glitch) can report FULL at an arbitrary SOC,
+			 * and the whole curve is then scaled to that point:
+			 * measured once at 57 %, after which the battery dropped
+			 * 1.7x faster than reality and the reported charge was
+			 * still 74 % when the gauge itself was at 49 %.
+			 */
+			if (!qcom_fg_get_capacity_hw(chip, &hw_soc) &&
+			    hw_soc >= 95)
+				qcom_fg_mark_full(chip);
+			else
+				dev_info(chip->dev,
+					 "charge full ignored at %d%% (not near full)\n",
+					 hw_soc);
+		}
 		chip->last_status = chip->status;
 
 		power_supply_changed(chip->batt_psy);
