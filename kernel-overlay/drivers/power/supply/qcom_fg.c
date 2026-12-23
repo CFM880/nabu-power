@@ -1745,10 +1745,21 @@ static int qcom_fg_gen4_sram_rw(struct qcom_fg_chip *chip, bool write,
 		ptr += num_bytes;
 		len -= num_bytes;
 		offset = 0;
+		word++;
 
 		ret = qcom_fg_gen4_iacs_ready(chip);
 		if (ret)
 			goto release;
+
+		/* Gen4 SRAM needs the next word address explicitly set. */
+		if (len > 0) {
+			ret = qcom_fg_gen4_set_address(chip, word);
+			if (ret)
+				goto release;
+			ret = qcom_fg_gen4_iacs_ready(chip);
+			if (ret)
+				goto release;
+		}
 	}
 	ret = 0;
 
@@ -1914,13 +1925,14 @@ static int qcom_fg_gen4_write_params(struct qcom_fg_chip *chip)
 			FG_KI_COEFF_NUM, FG_KI_COEFF_DEN, 0, 1);
 }
 
-static int qcom_fg_gen4_load_profile(struct qcom_fg_chip *chip)
+static int qcom_fg_gen4_load_profile(struct qcom_fg_chip *chip, bool *loaded)
 {
 	struct device_node *np = chip->dev->of_node;
 	const u8 *profile;
 	u8 val, zero[2] = {};
 	int plen, ret;
 
+	*loaded = false;
 	profile = of_get_property(np, "qcom,fg-profile-data", &plen);
 	if (!profile || plen != PROFILE_LEN) {
 		dev_err(chip->dev,
@@ -1997,6 +2009,7 @@ static int qcom_fg_gen4_load_profile(struct qcom_fg_chip *chip)
 	if (ret)
 		return ret;
 
+	*loaded = true;
 	dev_info(chip->dev, "battery profile loaded, gauge restarted\n");
 	return 0;
 }
@@ -2171,7 +2184,13 @@ static int qcom_fg_gen4_write_ki_threshs(struct qcom_fg_chip *chip)
 
 static int qcom_fg_gen4_configure(struct qcom_fg_chip *chip)
 {
+	bool reloaded;
 	int ret;
+
+	/* Load/restart the gauge before seeding its model parameters. */
+	ret = qcom_fg_gen4_load_profile(chip, &reloaded);
+	if (ret)
+		return ret;
 
 	ret = qcom_fg_gen4_write_ki_threshs(chip);
 	if (ret)
@@ -2193,7 +2212,29 @@ static int qcom_fg_gen4_configure(struct qcom_fg_chip *chip)
 		return ret;
 	}
 
-	return qcom_fg_gen4_load_profile(chip);
+	/*
+	 * The first restart ran before the capacity/params were written;
+	 * restart once more now so the gauge derives its SOC with the final
+	 * model.  On subsequent boots (profile already present) reloaded is
+	 * false, so the gauge state is kept as before.
+	 */
+	if (reloaded) {
+		ret = qcom_fg_gen4_restart(chip);
+		if (ret)
+			dev_warn(chip->dev, "failed to restart gauge: %d\n", ret);
+
+		/* In case the restart reset the learned-capacity word. */
+		ret = qcom_fg_gen4_seed_capacity(chip);
+		if (ret)
+			dev_warn(chip->dev,
+				 "failed to re-seed battery capacity: %d\n", ret);
+		ret = qcom_fg_gen4_write_params(chip);
+		if (ret)
+			dev_warn(chip->dev,
+				 "failed to rewrite SOC parameters: %d\n", ret);
+	}
+
+	return 0;
 }
 
 static int qcom_fg_probe(struct platform_device *pdev)
